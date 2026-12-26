@@ -9,7 +9,6 @@ const CLIENT := 3
 var mode := 0
 var players: Dictionary = {}
 var local_id := 1
-var host_class := 0
 var round_over := false
 var match_active := false
 var snapshot_clock := 0.0
@@ -20,12 +19,10 @@ var feedback := ""
 var feedback_left := 0.0
 var winner := ""
 var client_id := 0
-var column_materials: Dictionary = {}
-var column_alpha: Dictionary = {}
-var pending_tracers: Array[Node3D] = []
+var occluder_materials: Dictionary = {}
+var occluder_alpha: Dictionary = {}
 var lobby_camera: Camera3D
 var menu: PanelContainer
-var class_picker: OptionButton
 var ip_field: LineEdit
 var menu_status: Label
 var hud: Control
@@ -49,12 +46,13 @@ func _ready() -> void:
 	_bind("sprint",KEY_SHIFT)
 	_bind("parry",KEY_Q)
 	_bind("dash",KEY_SPACE)
-	_bind("special",KEY_E)
+	_bind("lock_target",KEY_TAB)
+	_bind_mouse("lock_target",MOUSE_BUTTON_MIDDLE)
 	_bind("restart",KEY_R)
 	_bind("menu",KEY_M)
 	_bind_mouse("attack",MOUSE_BUTTON_LEFT)
 	_bind_mouse("block",MOUSE_BUTTON_RIGHT)
-	_prepare_columns()
+	_prepare_occluders()
 	_build_ui()
 	lobby_camera = Camera3D.new()
 	add_child(lobby_camera)
@@ -134,14 +132,10 @@ func _build_ui() -> void:
 	var title := _label("ABOBA  /  ДУЭЛЬ",32)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	var sub := _label("Рыцарь против самурая  •  v0.2",18)
+	var sub := _label("Самурай против самурая  •  v0.3",18)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(sub)
-	box.add_child(_label("Выбери класс для тренировки или хоста",16))
-	class_picker = OptionButton.new()
-	class_picker.add_item("Рыцарь — меч и щит",0)
-	class_picker.add_item("Самурай — катана и лук",1)
-	box.add_child(class_picker)
+	box.add_child(_label("Два равных бойца с катанами",16))
 	_button(box,"Тренировка с противником",_practice)
 	_button(box,"Создать дуэль (хост)",_host)
 	box.add_child(_label("IP компьютера хоста в общей сети",16))
@@ -190,7 +184,7 @@ func _build_ui() -> void:
 	status.anchor_right = 1
 	status.offset_top = 150; status.offset_bottom = 190
 	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var controls := _label("WASD — движение  |  ЛКМ — атака  |  ПКМ — блок  |  Q — парирование  |  Space — рывок  |  E — спецатака\nShift — бег  |  R — реванш  |  Esc — курсор  |  M — меню",16)
+	var controls := _label("WASD — движение  |  ЛКМ — атака  |  ПКМ — блок  |  Q — парирование  |  Space — рывок  |  Tab/СКМ — захват цели\nShift — бег  |  R — реванш  |  Esc — курсор  |  M — меню",16)
 	hud.add_child(controls)
 	controls.anchor_right = 1; controls.anchor_top = 1; controls.anchor_bottom = 1
 	controls.offset_top = -70; controls.offset_bottom = -18
@@ -223,8 +217,7 @@ func _practice() -> void:
 	_close_peer()
 	mode = PRACTICE
 	local_id = 1
-	host_class = class_picker.selected
-	_spawn_match(1,2,host_class)
+	_spawn_match(1,2)
 
 func _host() -> void:
 	_close_peer()
@@ -237,7 +230,6 @@ func _host() -> void:
 	multiplayer.multiplayer_peer = peer
 	mode = HOST
 	local_id = 1
-	host_class = class_picker.selected
 	menu_status.text = "Хост ждёт друга. UDP %d. Друг выбирает подключение по IP." % PORT
 	print("HOST_READY")
 
@@ -268,18 +260,18 @@ func ready_client() -> void:
 	if sender <= 1 or (client_id != 0 and sender != client_id):
 		return
 	client_id = sender
-	_spawn_match(1,client_id,host_class)
-	start_match.rpc_id(client_id,1,client_id,host_class)
+	_spawn_match(1,client_id)
+	start_match.rpc_id(client_id,1,client_id)
 	print("HOST_MATCH ",client_id)
 
 @rpc("authority","call_remote","reliable")
-func start_match(first: int,second: int,kind: int) -> void:
+func start_match(first: int,second: int) -> void:
 	if mode != CLIENT:
 		return
-	_spawn_match(first,second,kind)
+	_spawn_match(first,second)
 	print("CLIENT_MATCH ",local_id)
 
-func _spawn_match(first: int,second: int,kind: int) -> void:
+func _spawn_match(first: int,second: int) -> void:
 	_clear_players()
 	round_over = false
 	match_active = true
@@ -287,7 +279,7 @@ func _spawn_match(first: int,second: int,kind: int) -> void:
 	winner = ""
 	feedback = ""
 	feedback_left = 0.0
-	for entry in [[first,kind,Vector3(0,0.1,5.5)],[second,1-kind,Vector3(0,0.1,-5.5)]]:
+	for entry in [[first,0,Vector3(0,0.1,5.5)],[second,1,Vector3(0,0.1,-5.5)]]:
 		var id: int = entry[0]
 		var p = PLAYER.instantiate()
 		p.name = "Fighter_%d" % id
@@ -361,6 +353,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
+	if event.is_action_pressed("lock_target") and not event.is_echo() and not round_over:
+		toggle_lock()
+		return
 	if event.is_action_pressed("restart"):
 		if round_over:
 			if mode == CLIENT:
@@ -374,24 +369,39 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("attack"): action = 0
 	elif event.is_action_pressed("parry"): action = 1
 	elif event.is_action_pressed("dash"): action = 2
-	elif event.is_action_pressed("special"): action = 3
 	if action != -1 and not event.is_echo():
 		var axis := _local_axis()
-		var yaw: float = p.camera_yaw.rotation.y
+		var yaw: float = p.get_aim_yaw()
+		var locked: bool = is_instance_valid(p.lock_target)
 		if mode == CLIENT:
-			request_action.rpc_id(1,action,axis,yaw)
+			request_action.rpc_id(1,action,axis,yaw,locked)
 		else:
-			p.set_controls(axis,yaw,false,false)
+			p.set_controls(axis,yaw,false,false,locked)
 			p.begin_action(action)
+
+func toggle_lock() -> void:
+	if not match_active or round_over or not players.has(local_id):
+		return
+	var p = players[local_id]
+	if is_instance_valid(p.lock_target):
+		p.set_lock_target(null)
+	else:
+		var target = _opponent(p)
+		if is_instance_valid(target) and target.hp > 0.0:
+			p.set_lock_target(target)
 
 func _local_axis() -> Vector2:
 	return Input.get_vector("move_left","move_right","move_forward","move_backward")
 
 func _physics_process(delta: float) -> void:
 	if not match_active or not players.has(local_id):
-		_fade_columns(delta,null)
+		_fade_obstacles(delta,null)
 		return
 	var local = players[local_id]
+	if round_over and is_instance_valid(local.lock_target):
+		local.set_lock_target(null)
+	local.update_camera_lock(delta)
+	var locked: bool = is_instance_valid(local.lock_target)
 	var axis := _local_axis()
 	var enabled := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or DisplayServer.get_name()=="headless"
 	var running := enabled and Input.is_action_pressed("sprint")
@@ -400,17 +410,17 @@ func _physics_process(delta: float) -> void:
 		axis = Vector2.ZERO
 		running = false
 		guard = false
-	var yaw: float = local.camera_yaw.rotation.y
+	var yaw: float = local.get_aim_yaw()
 	if mode == CLIENT:
 		input_clock += delta
 		if input_clock >= 0.04:
 			input_clock = 0.0
-			submit_input.rpc_id(1,axis,yaw,running,guard)
+			submit_input.rpc_id(1,axis,yaw,running,guard,locked)
 		for p in players.values():
 			p.position = p.position.lerp(p.target_position,minf(delta*20.0,1.0))
 			p.model.rotation.y = lerp_angle(p.model.rotation.y,p.target_yaw,minf(delta*22,1.0))
 	else:
-		local.set_controls(axis,yaw,running,guard)
+		local.set_controls(axis,yaw,running,guard,locked)
 		if mode == HOST:
 			remote_input_age += delta
 			if remote_input_age > 0.6 and players.has(client_id):
@@ -431,28 +441,28 @@ func _physics_process(delta: float) -> void:
 			if snapshot_clock >= 0.04:
 				snapshot_clock = 0.0
 				_send_snapshot()
-	_fade_columns(delta,local)
+	_fade_obstacles(delta,local)
 	if feedback_left > 0: feedback_left -= delta
 	for p in players.values(): p.animate_combat(delta)
 	_update_hud()
 
 @rpc("any_peer","call_remote","unreliable_ordered")
-func submit_input(axis: Vector2,yaw: float,running: bool,guard: bool) -> void:
+func submit_input(axis: Vector2,yaw: float,running: bool,guard: bool,locked: bool) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if mode != HOST or not match_active or id != client_id or not players.has(id) or round_over:
 		return
 	if not axis.is_finite() or not is_finite(yaw):
 		return
 	remote_input_age = 0.0
-	players[id].set_controls(axis,yaw,running,guard)
+	players[id].set_controls(axis,yaw,running,guard,locked)
 
 @rpc("any_peer","call_remote","reliable")
-func request_action(action: int,axis: Vector2,yaw: float) -> void:
+func request_action(action: int,axis: Vector2,yaw: float,locked: bool) -> void:
 	var id := multiplayer.get_remote_sender_id()
-	if mode != HOST or round_over or id != client_id or not players.has(id) or action < 0 or action > 3 or not axis.is_finite() or not is_finite(yaw):
+	if mode != HOST or round_over or id != client_id or not players.has(id) or action < 0 or action > 2 or not axis.is_finite() or not is_finite(yaw):
 		return
 	var p = players[id]
-	p.set_controls(axis,yaw,p.input_sprint,p.input_block)
+	p.set_controls(axis,yaw,p.input_sprint,p.input_block,locked)
 	p.begin_action(action)
 
 func _update_bot(delta: float) -> void:
@@ -468,11 +478,9 @@ func _update_bot(delta: float) -> void:
 	var attack_range := 1.85
 	var wants_guard: bool = distance < 2.8 and fmod(bot_clock,3.8) < 0.7
 	var axis := Vector2(0,-1) if distance > attack_range else Vector2.ZERO
-	bot.set_controls(axis,yaw,false,wants_guard)
+	bot.set_controls(axis,yaw,false,wants_guard,true)
 	if fmod(bot_clock,1.4) < delta and distance < 2.35:
 		bot.begin_action(0)
-	elif bot.character_class == 1 and distance > 4 and fmod(bot_clock,4.0) < delta:
-		bot.begin_action(3)
 
 func _opponent(p: Node3D) -> Node3D:
 	for other in players.values():
@@ -481,6 +489,8 @@ func _opponent(p: Node3D) -> Node3D:
 	return null
 
 func _resolve_hit(p: Node3D, action: int) -> void:
+	if action != 0:
+		return
 	var target = _opponent(p)
 	if target == null or target.hp <= 0.0:
 		return
@@ -490,31 +500,10 @@ func _resolve_hit(p: Node3D, action: int) -> void:
 	to_target.y = 0
 	var distance: float = to_target.length()
 	var facing := forward.dot(to_target.normalized()) if distance > 0.01 else 1.0
-	var damage := 24.0 if p.character_class == 0 else 21.0
-	var guard_damage := 0.0
-	var impact := 0.12
-	var limit := 2.25 if p.character_class == 0 else 2.45
-	if action == 3 and p.character_class == 1:
-		var end := origin+forward*18.0
-		var hit := _ray(origin,end,[p.get_rid()],7)
-		var endpoint: Vector3 = hit.get("position",end)
-		_tracer(origin,endpoint)
-		if mode == HOST:
-			show_tracer.rpc(origin,endpoint)
-		if hit.get("collider") == target:
-			_set_feedback(target.receive_hit(p,18.0,0.0,0.10))
-		else:
-			_set_feedback("Стрела мимо")
-		return
-	if action == 3:
-		damage = 14.0
-		guard_damage = 18.0
-		impact = 0.48
-		limit = 2.0
-	if distance <= limit and facing >= 0.3:
+	if distance <= 2.45 and facing >= 0.3:
 		var hit := _ray(origin,target.global_position+Vector3(0,1.15,0),[p.get_rid()],7)
 		if hit.is_empty() or hit.get("collider") == target:
-			_set_feedback(target.receive_hit(p,damage,guard_damage,impact))
+			_set_feedback(target.receive_hit(p,21.0,0.0,0.12))
 			return
 	_set_feedback("Промах")
 
@@ -522,27 +511,6 @@ func _ray(a: Vector3,b: Vector3,exclude: Array[RID],mask: int) -> Dictionary:
 	var query := PhysicsRayQueryParameters3D.create(a,b,mask,exclude)
 	query.hit_from_inside = true
 	return get_world_3d().direct_space_state.intersect_ray(query)
-
-func _tracer(a: Vector3,b: Vector3) -> void:
-	if a.distance_to(b) < 0.01:
-		return
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = 0.024; mesh.bottom_radius = 0.024
-	mesh.height = a.distance_to(b)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color("#ffc66b")
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mesh.material = mat
-	var item := MeshInstance3D.new()
-	item.mesh = mesh
-	add_child(item)
-	item.global_position = (a+b)/2.0
-	item.quaternion = Quaternion(Vector3.UP,(b-a).normalized())
-	get_tree().create_timer(0.16).timeout.connect(item.queue_free)
-
-@rpc("authority","call_remote","unreliable")
-func show_tracer(a: Vector3,b: Vector3) -> void:
-	_tracer(a,b)
 
 func _set_feedback(message: String) -> void:
 	feedback = message
@@ -552,18 +520,18 @@ func _check_winner() -> void:
 	for p in players.values():
 		if p.hp <= 0.0:
 			round_over = true
-			winner = _class_name(_opponent(p).character_class)
+			winner = _fighter_name(_opponent(p).team_id)
 			return
 
-func _class_name(kind: int) -> String:
-	return "Рыцарь" if kind == 0 else "Самурай"
+func _fighter_name(kind: int) -> String:
+	return "Синий самурай" if kind == 0 else "Красный самурай"
 
 func _rematch() -> void:
 	if mode == PRACTICE:
-		_spawn_match(1,2,host_class)
+		_spawn_match(1,2)
 	elif mode == HOST and client_id > 1:
-		_spawn_match(1,client_id,host_class)
-		start_match.rpc_id(client_id,1,client_id,host_class)
+		_spawn_match(1,client_id)
+		start_match.rpc_id(client_id,1,client_id)
 
 @rpc("any_peer","call_remote","reliable")
 func ask_rematch() -> void:
@@ -604,10 +572,11 @@ func receive_snapshot(state: Array,finished: bool,won_by: String,message: String
 			print("CLIENT_SNAPSHOT_OK")
 			net_test_spawn = me.target_position
 			net_test_phase = 1
+			toggle_lock()
 			Input.action_press("move_forward")
 		elif net_test_phase == 1 and me.target_position.distance_to(net_test_spawn) > 0.8:
 			print("CLIENT_MOVEMENT_OK")
-			request_action.rpc_id(1,2,Vector2(0,-1),me.camera_yaw.rotation.y)
+			request_action.rpc_id(1,2,Vector2(0,-1),me.get_aim_yaw(),is_instance_valid(me.lock_target))
 			net_test_phase = 2
 		elif net_test_phase == 2 and me.stamina < 95.0:
 			print("CLIENT_ACTION_OK")
@@ -616,7 +585,7 @@ func receive_snapshot(state: Array,finished: bool,won_by: String,message: String
 			var host = players[1]
 			if me.target_position.distance_to(host.target_position) < 2.0:
 				Input.action_release("move_forward")
-				request_action.rpc_id(1,0,Vector2.ZERO,me.camera_yaw.rotation.y)
+				request_action.rpc_id(1,0,Vector2.ZERO,me.get_aim_yaw(),is_instance_valid(me.lock_target))
 				net_test_phase = 4
 		elif net_test_phase == 4 and players[1].hp < 100.0:
 			print("CLIENT_COMBAT_OK")
@@ -627,23 +596,23 @@ func _update_hud() -> void:
 		return
 	var p = players[local_id]
 	var opponent = _opponent(p)
-	my_name.text = "ВЫ — "+_class_name(p.character_class)
+	my_name.text = "ВЫ — "+_fighter_name(p.team_id)
 	my_health.value = p.hp
 	my_stamina.value = p.stamina
 	if opponent:
-		enemy_name.text = _class_name(opponent.character_class)+" — СОПЕРНИК"
+		enemy_name.text = _fighter_name(opponent.team_id)+" — СОПЕРНИК"
 		enemy_health.value = opponent.hp
 		enemy_stamina.value = opponent.stamina
-	var ability := "E: удар щитом" if p.character_class == 0 else "E: выстрел из лука"
-	status.text = ability + ("    |    "+feedback if feedback_left > 0.0 else "")
+	var lock_text := "◆ ЦЕЛЬ ЗАХВАЧЕНА  •  Tab/СКМ — отпустить" if is_instance_valid(p.lock_target) else "Tab / СКМ — захват цели"
+	status.text = lock_text + ("    |    "+feedback if feedback_left > 0.0 else "")
 	result.text = "ПОБЕДИЛ: "+winner+"\nR — реванш" if round_over else ""
 
-# Columns stay physically solid to players, but camera collision only sees layer 1 (walls).
-# Occlusion is detected on the separate column layer 4; the original materials are duplicated.
-func _prepare_columns() -> void:
+# Walls and columns stay solid to fighters, but the arm only sees the ground (layer 1).
+# Occlusion is detected on layer 4; the original materials are duplicated per mesh.
+func _prepare_occluders() -> void:
 	var geometry := $Geometry
 	for child in geometry.get_children():
-		if child is StaticBody3D and child.name.begins_with("Column"):
+		if child is StaticBody3D and (String(child.name).begins_with("Column") or String(child.name).ends_with("Wall")):
 			var key := String(child.name)
 			var meshes: Array[MeshInstance3D] = []
 			for part in child.get_children():
@@ -659,10 +628,10 @@ func _prepare_columns() -> void:
 					var copy := original.duplicate() as StandardMaterial3D
 					mesh.material_override = copy
 					materials.append(copy)
-			column_materials[key] = materials
-			column_alpha[key] = 1.0
+			occluder_materials[key] = materials
+			occluder_alpha[key] = 1.0
 
-func _fade_columns(delta: float,p) -> void:
+func _fade_obstacles(delta: float,p) -> void:
 	var occluded: Dictionary = {}
 	if is_instance_valid(p):
 		var start: Vector3 = p.camera_yaw.global_position
@@ -676,11 +645,11 @@ func _fade_columns(delta: float,p) -> void:
 				if not is_instance_valid(collider): break
 				occluded[String(collider.name)] = true
 				excluded.append(collider.get_rid())
-	for key in column_alpha:
+	for key in occluder_alpha:
 		var target := 0.22 if occluded.has(key) else 1.0
-		var alpha: float = move_toward(column_alpha[key],target,delta*5.0)
-		column_alpha[key] = alpha
-		for mat in column_materials[key]:
+		var alpha: float = move_toward(occluder_alpha[key],target,delta*5.0)
+		occluder_alpha[key] = alpha
+		for mat in occluder_materials[key]:
 			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if alpha < 0.995 else BaseMaterial3D.TRANSPARENCY_DISABLED
 			var color: Color = mat.albedo_color
 			color.a = alpha

@@ -22,84 +22,117 @@ func _run() -> void:
 	await _frames(3)
 	game._practice()
 	await _frames(30)
-	var knight = game.players[1]
-	var samurai = game.players[2]
-	_check(knight.character_class == 0 and samurai.character_class == 1, "Knight and samurai spawned")
-	_check(knight.camera.current and not samurai.camera.current, "Only local third-person camera is active")
-	_check(knight.is_on_floor(), "Player collides with floor")
-	var start: Vector3 = knight.position
+	var blue = game.players[1]
+	var red = game.players[2]
+	_check(blue.team_id == 0 and red.team_id == 1 and not blue.model.has_node("Secondary") and not red.model.has_node("Secondary"), "Two differently colored samurai, katana only")
+	_check(blue.camera.current and not red.camera.current, "Only local third-person camera is active")
+	_check(blue.is_on_floor(), "Player collides with floor")
+	var start: Vector3 = blue.position
 	Input.action_press("move_forward")
-	await _frames(23)
+	await _frames(22)
 	Input.action_release("move_forward")
-	_check(knight.position.z < start.z-0.8, "WASD movement")
-	# Freeze the round to make direct deterministic combat and camera checks.
-	game.round_over = true
-	knight.position = Vector3(0,0.02,0)
-	knight.model.rotation.y = 0
-	samurai.position = Vector3(0,0.02,-1.7)
-	samurai.model.rotation.y = PI
-	knight.hp = 100
-	samurai.hp = 100
-	knight.stamina = 100
-	samurai.stamina = 100
+	_check(blue.position.z < start.z-0.8, "WASD movement")
+	# Stop automatic match updates to test deterministic combat and camera.
+	game.set_physics_process(false)
+	blue.position = Vector3(0,0.02,0)
+	blue.model.rotation.y = 0
+	red.position = Vector3(0,0.02,-1.7)
+	red.model.rotation.y = PI
+	blue.hp = 100; red.hp = 100
+	blue.stamina = 100; red.stamina = 100
 	await _frames(4)
-	game._resolve_hit(knight,0)
-	_check(is_equal_approx(samurai.hp,76), "Knight melee attack deals damage")
-	samurai.blocking = true
-	samurai.hp = 100
-	samurai.stamina = 100
-	var result: String = samurai.receive_hit(knight,20)
-	_check(result=="Блок" and is_equal_approx(samurai.hp,94) and samurai.stamina<100, "Samurai block absorbs 70 percent; spends stamina")
-	samurai.blocking = false
-	knight.blocking = true
-	knight.hp=100
-	knight.stamina=100
-	result=knight.receive_hit(samurai,20)
-	_check(result=="Блок" and is_equal_approx(knight.hp,96), "Knight shield absorbs 80 percent")
-	knight.blocking=false
-	knight.parry_left=0.2
-	samurai.stamina=100
-	result=knight.receive_hit(samurai,20)
-	_check(result=="Парирование!" and is_equal_approx(knight.hp,96) and samurai.stamina==76 and samurai.stun_left>0, "Parry negates damage and drains attacker stamina")
-	knight.parry_left=0
-	knight.stamina=100
-	knight.set_controls(Vector2(1,0),0,false,false)
-	knight.stun_left=0; knight.attack_left=0; knight.recovery_left=0
-	_check(knight.begin_action(2) and knight.stamina==78 and knight.invulnerable_left>0, "Directional dash consumes stamina and enables invulnerability")
-	result=knight.receive_hit(samurai,20)
-	_check(result=="Уклонение" and is_equal_approx(knight.hp,96), "Invulnerability prevents damage")
-	knight.dash_left=0; knight.invulnerable_left=0
-	knight.position=Vector3(0,0,3)
-	samurai.position=Vector3(0,0,-3)
-	samurai.model.rotation.y=PI
-	knight.hp=100
-	await _frames(5)
-	game._resolve_hit(samurai,3)
-	_check(is_equal_approx(knight.hp,82), "Bow hits aligned opponent from range")
-	# Side effects from a shield bash.
-	knight.position=Vector3(0,0,0)
-	samurai.position=Vector3(0,0,-1.7)
-	knight.model.rotation.y=0
-	samurai.hp=100
-	await _frames(5)
-	game._resolve_hit(knight,3)
-	_check(samurai.hp==86 and samurai.stun_left>=0.48,"Shield bash damages and stuns")
-	# Column at (9,0); camera points backward along +Z from a position north of it.
-	knight.position=Vector3(9,0,-2.0)
-	knight.camera_yaw.rotation.y=0
-	knight.camera_pitch.rotation.x=0
-	await _frames(30)
-	_check(knight.arm.get_hit_length() > 4.0, "Camera does not retract against a column")
-	_check(float(game.column_alpha["Column6"]) < 0.4,"Occluding column becomes transparent")
-	knight.position=Vector3(0,0,6)
-	await _frames(30)
-	_check(float(game.column_alpha["Column6"]) > 0.95,"Column restores opacity when no longer occluding")
-	samurai.hp=0
-	game.round_over=false
+	game._resolve_hit(blue,0)
+	_check(is_equal_approx(red.hp,79), "Katana attack deals 21 damage")
+	red.blocking = true
+	red.hp = 100; red.stamina = 100
+	var result: String = red.receive_hit(blue,20)
+	_check(result=="Блок" and is_equal_approx(red.hp,94) and red.stamina<100, "Katana block absorbs 70 percent; spends stamina")
+	red.blocking = false
+	blue.blocking = true
+	blue.hp=100; blue.stamina=100
+	result=blue.receive_hit(red,20)
+	_check(result=="Блок" and is_equal_approx(blue.hp,94), "Equal block for both samurai")
+	blue.blocking=false
+	blue.parry_left=0.2
+	red.stamina=100
+	result=blue.receive_hit(red,20)
+	_check(result=="Парирование!" and is_equal_approx(blue.hp,94) and red.stamina==76 and red.stun_left>0, "Parry negates damage and drains attacker stamina")
+	blue.parry_left=0; blue.stamina=100
+	blue.set_controls(Vector2(1,0),0,false,false)
+	blue.stun_left=0; blue.attack_left=0; blue.recovery_left=0
+	_check(blue.begin_action(2) and blue.stamina==78 and blue.invulnerable_left>0, "Directional dash spends stamina and gives invulnerability")
+	result=blue.receive_hit(red,20)
+	_check(result=="Уклонение" and is_equal_approx(blue.hp,94), "Dash invulnerability prevents damage")
+	blue.dash_left=0; blue.invulnerable_left=0
+	_check(not blue.begin_action(3), "Removed special attack is not available")
+	# Camera-fade checks.
+	blue.position=Vector3(9,0,-2.0)
+	blue.camera_yaw.rotation.y=0
+	blue.camera_pitch.rotation.x=0
+	for i in range(30):
+		await physics_frame
+		game._fade_obstacles(1.0/60.0,blue)
+	_check(blue.arm.get_hit_length() > 4.0, "Camera does not retract against a column")
+	_check(float(game.occluder_alpha["Column6"]) < 0.4,"Occluding column becomes transparent")
+	blue.position=Vector3(0,0,11.0)
+	for i in range(30):
+		await physics_frame
+		game._fade_obstacles(1.0/60.0,blue)
+	_check(blue.arm.get_hit_length() > 4.0,"Camera does not retract against wall")
+	_check(float(game.occluder_alpha["SouthWall"]) < 0.4,"Occluding wall becomes transparent")
+	_check(float(game.occluder_alpha["Column6"])>0.95,"Column restores opacity")
+	blue.position=Vector3(0,0,0)
+	for i in range(30):
+		await physics_frame
+		game._fade_obstacles(1.0/60.0,blue)
+	_check(float(game.occluder_alpha["SouthWall"])>0.95,"Wall restores opacity")
+	# Lock-on: target is to the right, and camera should track it.
+	red.position=Vector3(5,0,0)
+	red.hp=100
+	blue.camera_yaw.rotation.y=0
+	game.toggle_lock()
+	_check(blue.lock_target==red and red.lock_marker.visible,"Lock-on selects and marks the opponent")
+	for i in range(45):
+		await physics_frame
+		blue.update_camera_lock(1.0/60.0)
+	var expected: float = -PI/2
+	_check(absf(angle_difference(blue.camera_yaw.rotation.y,expected))<0.08,"Lock-on rotates third-person camera toward opponent")
+	var aim: Vector3=red.global_position+Vector3(0,1.28,0)
+	var camera_forward: Vector3=-blue.camera.global_transform.basis.z
+	_check(camera_forward.dot((aim-blue.camera.global_position).normalized())>0.98,"Camera gaze tracks target")
+	# Opponent moves to the other side.
+	red.position=Vector3(-3,0,-4)
+	for i in range(45):
+		await physics_frame
+		blue.update_camera_lock(1.0/60.0)
+	aim=red.global_position+Vector3(0,1.28,0)
+	camera_forward=-blue.camera.global_transform.basis.z
+	_check(camera_forward.dot((aim-blue.camera.global_position).normalized())>0.98,"Lock-on tracks moving target")
+	var yaw: float=blue.get_aim_yaw()
+	var old_yaw: float=blue.camera_yaw.rotation.y
+	blue.rotate_camera(Vector2(100,50))
+	_check(is_equal_approx(old_yaw,blue.camera_yaw.rotation.y),"Mouse cannot accidentally break lock")
+	blue.velocity=Vector3.ZERO
+	blue.position=Vector3.ZERO
+	blue.model.rotation.y=yaw
+	var old_pos: Vector3=blue.position
+	blue.set_controls(Vector2(1,0),yaw,false,false,true)
+	for i in range(20):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+	_check(blue.position.distance_to(old_pos)>0.5 and absf(angle_difference(blue.model.rotation.y,yaw))<0.1,"Locked strafing keeps fighter facing opponent")
+	game.toggle_lock()
+	_check(not is_instance_valid(blue.lock_target) and not red.lock_marker.visible,"Lock-on toggles off and clears marker")
+	blue.rotate_camera(Vector2(100,0))
+	_check(absf(angle_difference(old_yaw,blue.camera_yaw.rotation.y))>0.05,"Free camera returns on unlock")
+	game.toggle_lock()
+	red.hp=0
+	blue.update_camera_lock(1.0/60.0)
+	_check(not is_instance_valid(blue.lock_target),"Lock releases when target defeated")
 	game._check_winner()
-	_check(game.round_over and game.winner=="Рыцарь","Health zero declares duel winner")
+	_check(game.round_over and game.winner=="Синий самурай","Health zero declares duel winner")
 	game._rematch()
 	await _frames(5)
 	_check(not game.round_over and game.players[1].hp==100 and game.players[2].hp==100,"Rematch creates fresh fighters")
-	print("Duel smoke test: ",failures," failures")
+	print("Samurai duel smoke test: ",failures," failures")
 	quit(0 if failures==0 else 1)

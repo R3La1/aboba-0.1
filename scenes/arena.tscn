@@ -369,6 +369,7 @@ position = Vector3(0, 0.045, 0)
 mesh = SubResource("InnerMedallion")
 
 [node name="NorthWall" type="StaticBody3D" parent="Geometry"]
+collision_layer = 4
 position = Vector3(0, 1, -13)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Geometry/NorthWall"]
@@ -382,6 +383,7 @@ position = Vector3(0, 2.08, -13)
 mesh = SubResource("Mesh_NorthWallTop")
 
 [node name="SouthWall" type="StaticBody3D" parent="Geometry"]
+collision_layer = 4
 position = Vector3(0, 1, 13)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Geometry/SouthWall"]
@@ -395,6 +397,7 @@ position = Vector3(0, 2.08, 13)
 mesh = SubResource("Mesh_SouthWallTop")
 
 [node name="WestWall" type="StaticBody3D" parent="Geometry"]
+collision_layer = 4
 position = Vector3(-13, 1, 0)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Geometry/WestWall"]
@@ -408,6 +411,7 @@ position = Vector3(-13, 2.08, 0)
 mesh = SubResource("Mesh_WestWallTop")
 
 [node name="EastWall" type="StaticBody3D" parent="Geometry"]
+collision_layer = 4
 position = Vector3(13, 1, 0)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Geometry/EastWall"]
