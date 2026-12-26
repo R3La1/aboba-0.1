@@ -64,7 +64,64 @@ func _run() -> void:
 	result=blue.receive_hit(red,20)
 	_check(result=="Уклонение" and is_equal_approx(blue.hp,94), "Dash invulnerability prevents damage")
 	blue.dash_left=0; blue.invulnerable_left=0
-	_check(not blue.begin_action(3), "Removed special attack is not available")
+	_check(not blue.begin_action(3), "Feint without an active attack is rejected")
+	_check(not blue.begin_action(4), "Unknown action is rejected")
+	# The attack must be telegraphed, cancellable before the strike, and apply
+	# damage exactly once at contact. Neither simulated fighter is a bot here.
+	blue.position = Vector3(0,0.02,0)
+	red.position = Vector3(0,0.02,-1.7)
+	blue.velocity = Vector3.ZERO
+	red.velocity = Vector3.ZERO
+	blue.set_controls(Vector2.ZERO,0,false,false)
+	red.set_controls(Vector2.ZERO,PI,false,false)
+	blue.recovery_left=0; blue.stun_left=0; blue.stamina=100
+	red.recovery_left=0; red.stun_left=0; red.stamina=100; red.hp=100
+	_check(blue.begin_action(0), "Attack begins in windup")
+	var ready_grip: Vector3 = blue.weapon.position
+	for i in range(20):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+		blue.animate_combat(1.0/60.0)
+	_check(blue.pending_hit == -1 and red.hp==100 and blue.can_feint(), "No premature hit during visible windup")
+	_check(blue.weapon.position.distance_to(ready_grip)>0.20 and blue.phase_marker.text=="ЗАМАХ", "Weapon and arm pose telegraph the attack")
+	_check(blue.begin_action(3) and blue.attack_left==0 and blue.feint_left>0, "F cancels an uncommitted swing")
+	_check(is_equal_approx(blue.stamina,80), "Feint consumes stamina without refund")
+	for i in range(40):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+		blue.animate_combat(1.0/60.0)
+	_check(blue.pending_hit==-1 and red.hp==100 and blue.recovery_left==0, "Cancelled attack cannot damage or remain stuck")
+	blue.stamina=100
+	_check(blue.begin_action(0), "Can attack again after feint")
+	var previous := 0.0
+	for i in range(31):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+		blue.animate_combat(1.0/60.0)
+		previous=blue.attack_left
+	_check(previous>0 and previous<blue.SWING_TIME and not blue.begin_action(3), "Feint is rejected once strike is committed")
+	_check(blue.phase_marker.text=="УДАР", "Strike phase is visibly distinct")
+	for i in range(10):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+	_check(blue.pending_hit==0 and blue.recovery_left>0, "Strike queues one hit and enters recovery")
+	game._resolve_hit(blue,blue.pending_hit)
+	blue.pending_hit=-1
+	_check(is_equal_approx(red.hp,79), "Committed strike deals existing damage once")
+	for i in range(30):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+	_check(blue.pending_hit==-1 and blue.recovery_left==0, "No repeat hit during recovery")
+	blue.stamina=100; blue.hp=100
+	_check(blue.begin_action(0), "Attack can start after recovery")
+	result=blue.receive_hit(red,21.0,0.0,0.12)
+	_check(result=="Атака прервана!" and blue.attack_left==0 and blue.pending_hit==-1 and blue.stun_left>0, "Opponent hit interrupts the attack before contact")
+	for i in range(40):
+		await physics_frame
+		blue.simulate(1.0/60.0)
+	_check(blue.pending_hit==-1, "Interrupted attack never releases a delayed hit")
+	blue.hp=100; blue.stamina=100; blue.stun_left=0; blue.recovery_left=0
+	blue.feint_left=0; blue.current_attack=-1
 	# Camera-fade checks.
 	blue.position=Vector3(9,0,-2.0)
 	blue.camera_yaw.rotation.y=0
