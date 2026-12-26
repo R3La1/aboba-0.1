@@ -45,6 +45,7 @@ func _ready() -> void:
 	_bind("move_right",KEY_D)
 	_bind("sprint",KEY_SHIFT)
 	_bind("parry",KEY_Q)
+	_bind("feint",KEY_F)
 	_bind("dash",KEY_SPACE)
 	_bind("lock_target",KEY_TAB)
 	_bind_mouse("lock_target",MOUSE_BUTTON_MIDDLE)
@@ -184,7 +185,7 @@ func _build_ui() -> void:
 	status.anchor_right = 1
 	status.offset_top = 150; status.offset_bottom = 190
 	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var controls := _label("WASD — движение  |  ЛКМ — атака  |  ПКМ — блок  |  Q — парирование  |  Space — рывок  |  Tab/СКМ — захват цели\nShift — бег  |  R — реванш  |  Esc — курсор  |  M — меню",16)
+	var controls := _label("WASD — движение  |  ЛКМ — атака  |  F — отмена замаха  |  ПКМ — блок  |  Q — парирование\nSpace — рывок  |  Tab/СКМ — захват цели  |  Shift — бег  |  R — реванш  |  Esc — курсор  |  M — меню",16)
 	hud.add_child(controls)
 	controls.anchor_right = 1; controls.anchor_top = 1; controls.anchor_bottom = 1
 	controls.offset_top = -70; controls.offset_bottom = -18
@@ -369,6 +370,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("attack"): action = 0
 	elif event.is_action_pressed("parry"): action = 1
 	elif event.is_action_pressed("dash"): action = 2
+	elif event.is_action_pressed("feint"): action = 3
 	if action != -1 and not event.is_echo():
 		var axis := _local_axis()
 		var yaw: float = p.get_aim_yaw()
@@ -459,7 +461,7 @@ func submit_input(axis: Vector2,yaw: float,running: bool,guard: bool,locked: boo
 @rpc("any_peer","call_remote","reliable")
 func request_action(action: int,axis: Vector2,yaw: float,locked: bool) -> void:
 	var id := multiplayer.get_remote_sender_id()
-	if mode != HOST or round_over or id != client_id or not players.has(id) or action < 0 or action > 2 or not axis.is_finite() or not is_finite(yaw):
+	if mode != HOST or round_over or id != client_id or not players.has(id) or action < 0 or action > 3 or not axis.is_finite() or not is_finite(yaw):
 		return
 	var p = players[id]
 	p.set_controls(axis,yaw,p.input_sprint,p.input_block,locked)
@@ -542,7 +544,7 @@ func _send_snapshot() -> void:
 	var state: Array = []
 	for id in players:
 		var p = players[id]
-		state.append([id,p.position,p.model.rotation.y,p.hp,p.stamina,p.blocking,p.parry_left,p.invulnerable_left,p.attack_left,p.recovery_left,p.current_attack])
+		state.append([id,p.position,p.model.rotation.y,p.hp,p.stamina,p.blocking,p.parry_left,p.invulnerable_left,p.attack_left,p.recovery_left,p.current_attack,p.feint_left,p.stun_left])
 	receive_snapshot.rpc_id(client_id,state,round_over,winner,feedback if feedback_left > 0.0 else "")
 
 @rpc("authority","call_remote","unreliable_ordered")
@@ -550,7 +552,7 @@ func receive_snapshot(state: Array,finished: bool,won_by: String,message: String
 	if mode != CLIENT or not match_active:
 		return
 	for entry in state:
-		if not players.has(entry[0]):
+		if entry.size() < 13 or not players.has(entry[0]):
 			continue
 		var p = players[entry[0]]
 		p.target_position = entry[1]
@@ -562,6 +564,7 @@ func receive_snapshot(state: Array,finished: bool,won_by: String,message: String
 		p.blocking = entry[5]; p.parry_left = entry[6]
 		p.invulnerable_left = entry[7]; p.attack_left = entry[8]
 		p.recovery_left = entry[9]; p.current_attack = entry[10]
+		p.feint_left = entry[11]; p.stun_left = entry[12]
 	round_over = finished
 	winner = won_by
 	feedback = message
@@ -587,7 +590,16 @@ func receive_snapshot(state: Array,finished: bool,won_by: String,message: String
 				Input.action_release("move_forward")
 				request_action.rpc_id(1,0,Vector2.ZERO,me.get_aim_yaw(),is_instance_valid(me.lock_target))
 				net_test_phase = 4
-		elif net_test_phase == 4 and players[1].hp < 100.0:
+		elif net_test_phase == 4 and me.attack_left > me.FEINT_LIMIT + 0.12:
+			request_action.rpc_id(1,3,Vector2.ZERO,me.get_aim_yaw(),is_instance_valid(me.lock_target))
+			net_test_phase = 5
+		elif net_test_phase == 5 and me.feint_left > 0.0 and me.attack_left == 0.0 and players[1].hp == 100.0:
+			print("CLIENT_FEINT_OK")
+			net_test_phase = 6
+		elif net_test_phase == 6 and me.recovery_left == 0.0 and me.stamina >= 16.0:
+			request_action.rpc_id(1,0,Vector2.ZERO,me.get_aim_yaw(),is_instance_valid(me.lock_target))
+			net_test_phase = 7
+		elif net_test_phase == 7 and players[1].hp < 100.0:
 			print("CLIENT_COMBAT_OK")
 			net_test = ""
 

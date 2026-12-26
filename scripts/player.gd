@@ -6,6 +6,16 @@ const MAX_STAMINA := 100.0
 const ATTACK := 0
 const PARRY := 1
 const DASH := 2
+const FEINT := 3
+
+# Timings (seconds). The hit is committed only at the end of the swing.
+const WINDUP_TIME := 0.46
+const SWING_TIME := 0.14
+const ATTACK_TIME := WINDUP_TIME + SWING_TIME
+const ATTACK_RECOVERY := 0.42
+const FEINT_RECOVERY := 0.20
+const FEINT_LIMIT := SWING_TIME + 0.06
+const FEINT_COST := 4.0
 
 @export var walk_speed: float = 4.7
 @export var sprint_speed: float = 7.0
@@ -31,11 +41,12 @@ var invulnerable_left := 0.0
 var stun_left := 0.0
 var attack_left := 0.0
 var recovery_left := 0.0
+var feint_left := 0.0
 var parry_cd := 0.0
 var dash_cd := 0.0
 var stamina_delay := 0.0
 var pending_hit := -1
-var current_attack := 0
+var current_attack := -1
 var dash_direction := Vector3.ZERO
 var input_axis := Vector2.ZERO
 var input_yaw := 0.0
@@ -49,6 +60,22 @@ var target_yaw := 0.0
 var remote_initialized := false
 var weapon: Node3D
 var body_material: StandardMaterial3D
+var phase_marker: Label3D
+var torso: MeshInstance3D
+var right_arm: MeshInstance3D
+var left_arm: MeshInstance3D
+var shoulder_right: MeshInstance3D
+var shoulder_left: MeshInstance3D
+var pose_twist := 0.0
+
+const READY_GRIP := Vector3(0.33,1.05,-0.26)
+const READY_ROT := Vector3(-0.45,0,-0.20)
+const WINDUP_GRIP := Vector3(0.54,1.43,0.12)
+const WINDUP_ROT := Vector3(1.05,0.38,-0.54)
+const CONTACT_GRIP := Vector3(-0.23,1.22,-0.43)
+const CONTACT_ROT := Vector3(-1.48,-0.42,0.78)
+const FOLLOW_GRIP := Vector3(-0.40,0.98,-0.30)
+const FOLLOW_ROT := Vector3(-1.18,-0.65,1.18)
 
 func configure(kind: int, is_local: bool) -> void:
 	team_id = kind
@@ -64,13 +91,18 @@ func configure(kind: int, is_local: bool) -> void:
 	weapon = Node3D.new()
 	weapon.name = "Weapon"
 	model.add_child(weapon)
-	weapon.position = Vector3(0.39, 1.05, 0)
+	weapon.position = READY_GRIP
 	_part(weapon, Vector3(0, 0.05, -0.07), Vector3(0.1, 0.25, 0.1), Color("#483222"))
 	# Both fighters carry the same katana; color marks each duelist.
 	var blade_length := 1.07
 	_part(weapon, Vector3(0, 0.18 + blade_length / 2.0, -0.07), Vector3(0.065, blade_length, 0.035), Color("#e3edf3"))
 	_part(weapon, Vector3(0, 0.18, -0.07), Vector3(0.20, 0.065, 0.10), Color("#b59a51"))
-	weapon.rotation.x = deg_to_rad(-22)
+	weapon.rotation = READY_ROT
+	torso = model.get_node("Torso")
+	right_arm = model.get_node("RightArm")
+	left_arm = model.get_node("LeftArm")
+	shoulder_right = model.get_node("RightShoulder")
+	shoulder_left = model.get_node("LeftShoulder")
 	# Kabuto-style silhouette, colored armor and face guard (placeholder models).
 	_part(model,Vector3(0,1.77,0),Vector3(0.54,0.07,0.54),Color("#202b30"))
 	_part(model,Vector3(-0.19,1.48,0.10),Vector3(0.11,0.28,0.31),body_material.albedo_color)
@@ -87,6 +119,15 @@ func configure(kind: int, is_local: bool) -> void:
 	add_child(lock_marker)
 	lock_marker.position = Vector3(0,2.1,0)
 	lock_marker.hide()
+	phase_marker = Label3D.new()
+	phase_marker.name = "AttackPhase"
+	phase_marker.font_size = 34
+	phase_marker.pixel_size = 0.0035
+	phase_marker.outline_size = 6
+	phase_marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	add_child(phase_marker)
+	phase_marker.position = Vector3(0,2.4,0)
+	phase_marker.hide()
 
 
 func _part(parent: Node3D, at: Vector3, size: Vector3, shade: Color) -> MeshInstance3D:
@@ -162,7 +203,17 @@ func spend(cost: float) -> bool:
 	stamina_delay = 0.8
 	return true
 
+func can_feint() -> bool:
+	return hp > 0.0 and stun_left == 0.0 and attack_left >= FEINT_LIMIT and current_attack == ATTACK
+
 func begin_action(action: int) -> bool:
+	if action == FEINT:
+		if not can_feint() or not spend(FEINT_COST):
+			return false
+		interrupt_attack()
+		feint_left = FEINT_RECOVERY
+		recovery_left = FEINT_RECOVERY
+		return true
 	if hp <= 0.0 or stun_left > 0.0 or dash_left > 0.0 or attack_left > 0.0 or recovery_left > 0.0:
 		return false
 	match action:
@@ -172,6 +223,7 @@ func begin_action(action: int) -> bool:
 			dash_direction = movement_direction()
 			if dash_direction.length_squared() < 0.01:
 				dash_direction = Basis(Vector3.UP, input_yaw) * Vector3.FORWARD
+			current_attack = -1
 			dash_left = 0.27
 			invulnerable_left = 0.22
 			dash_cd = 0.75
@@ -181,6 +233,7 @@ func begin_action(action: int) -> bool:
 			if parry_cd > 0.0 or not spend(12.0):
 				return false
 			model.rotation.y = input_yaw
+			current_attack = -1
 			parry_left = 0.23
 			parry_cd = 0.75
 			recovery_left = 0.30
@@ -190,14 +243,25 @@ func begin_action(action: int) -> bool:
 				return false
 			model.rotation.y = input_yaw
 			current_attack = action
-			attack_left = 0.24
+			attack_left = ATTACK_TIME
 			blocking = false
 		_:
 			return false
 	return true
 
+# Cancel only uncommitted attacks. Contact already reached this tick is not
+# retroactively revoked by another hit (both players can trade at contact).
+func interrupt_attack() -> bool:
+	if attack_left <= 0.0:
+		return false
+	attack_left = 0.0
+	pending_hit = -1
+	current_attack = -1
+	return true
+
 func simulate(delta: float) -> void:
 	if hp <= 0.0:
+		interrupt_attack()
 		velocity = Vector3.ZERO
 		return
 	dash_cd = maxf(0.0, dash_cd-delta)
@@ -206,12 +270,13 @@ func simulate(delta: float) -> void:
 	invulnerable_left = maxf(0.0, invulnerable_left-delta)
 	stun_left = maxf(0.0, stun_left-delta)
 	recovery_left = maxf(0.0, recovery_left-delta)
+	feint_left = maxf(0.0, feint_left-delta)
 	stamina_delay = maxf(0.0, stamina_delay-delta)
 	if attack_left > 0.0:
 		attack_left = maxf(0.0, attack_left-delta)
 		if attack_left == 0.0:
 			pending_hit = current_attack
-			recovery_left = 0.38
+			recovery_left = ATTACK_RECOVERY
 	blocking = input_block and stamina > 1.0 and stun_left == 0.0 and attack_left == 0.0 and recovery_left == 0.0 and dash_left == 0.0 and parry_left == 0.0
 	if blocking:
 		stamina = maxf(0.0, stamina - 6.0*delta)
@@ -259,6 +324,8 @@ func receive_hit(attacker: Node3D, damage: float, guard_damage: float = 0.0, imp
 		parry_left = 0.0
 		attacker.stamina = maxf(0.0, attacker.stamina - 24.0)
 		attacker.stamina_delay = 1.0
+		attacker.interrupt_attack()
+		attacker.current_attack = -1
 		attacker.stun_left = 0.5
 		return "Парирование!"
 	if blocking and frontal:
@@ -275,20 +342,86 @@ func receive_hit(attacker: Node3D, damage: float, guard_damage: float = 0.0, imp
 		hp = maxf(0.0,hp-damage*0.66)
 		return "Пробитие блока!"
 	hp = maxf(0.0, hp-damage)
-	stun_left = maxf(stun_left, impact)
-	return "Попадание"
+	var interrupted := interrupt_attack()
+	feint_left = 0.0
+	current_attack = -1
+	stun_left = maxf(stun_left, maxf(impact, 0.24 if interrupted else 0.0))
+	return "Атака прервана!" if interrupted else "Попадание"
+
+func _pose_arm(part: MeshInstance3D, shoulder: Vector3, grip: Vector3) -> void:
+	var direction := grip - shoulder
+	if direction.length_squared() < 0.001:
+		return
+	part.position = (shoulder + grip) * 0.5
+	part.quaternion = Quaternion(Vector3.UP, direction.normalized())
+	part.scale = Vector3(1.0, direction.length()/0.55, 1.0)
 
 func animate_combat(delta: float) -> void:
 	if not is_instance_valid(weapon):
 		return
-	var angle := -0.35
-	if blocking or parry_left > 0.0:
-		angle = -1.2
+	var grip := READY_GRIP
+	var rot := READY_ROT
+	var twist := 0.0
+	var blend := minf(delta*22.0,1.0)
+	var phase := ""
+	var phase_color := Color("#ffd18a")
+	if hp <= 0.0 or stun_left > 0.0:
+		grip = Vector3(0.44,0.90,0.12)
+		rot = Vector3(0.20,0,-0.7)
+		twist = 0.24
+	elif feint_left > 0.0:
+		# Return from the actual current pose, without travelling through contact.
+		phase = "ОТМЕНА"
+		phase_color = Color("#d5e0e9")
+	elif blocking or parry_left > 0.0:
+		grip = Vector3(0.08,1.2,-0.43)
+		rot = Vector3(-0.85,0,0.15)
+	elif attack_left > SWING_TIME:
+		var progress := smoothstep(0.0,1.0,(ATTACK_TIME-attack_left)/WINDUP_TIME)
+		grip = READY_GRIP.lerp(WINDUP_GRIP,progress)
+		rot = READY_ROT.lerp(WINDUP_ROT,progress)
+		twist = -0.5*progress
+		phase = "ЗАМАХ"
 	elif attack_left > 0.0:
-		angle = 0.9
-	elif recovery_left > 0.0:
-		angle = -1.8
-	weapon.rotation.x = lerpf(weapon.rotation.x, angle, minf(delta*20,1.0))
+		var progress := ease(1.0-attack_left/SWING_TIME,1.45)
+		grip = WINDUP_GRIP.lerp(CONTACT_GRIP,progress)
+		rot = WINDUP_ROT.lerp(CONTACT_ROT,progress)
+		twist = lerpf(-0.5,0.42,progress)
+		blend = 1.0
+		phase = "УДАР"
+		phase_color = Color("#ff846a")
+	elif current_attack == ATTACK and recovery_left > 0.0:
+		var progress := 1.0-recovery_left/ATTACK_RECOVERY
+		if progress < 0.30:
+			var follow := smoothstep(0.0,0.30,progress)
+			grip = CONTACT_GRIP.lerp(FOLLOW_GRIP,follow)
+			rot = CONTACT_ROT.lerp(FOLLOW_ROT,follow)
+			twist = lerpf(0.42,0.55,follow)
+			blend = 1.0
+		else:
+			var reset := smoothstep(0.30,1.0,progress)
+			grip = FOLLOW_GRIP.lerp(READY_GRIP,reset)
+			rot = FOLLOW_ROT.lerp(READY_ROT,reset)
+			twist = lerpf(0.55,0.0,reset)
+	weapon.position = weapon.position.lerp(grip,blend)
+	weapon.rotation = weapon.rotation.lerp(rot,blend)
+	pose_twist = lerpf(pose_twist,twist,blend)
+	torso.rotation.y = pose_twist
+	var turn := Basis(Vector3.UP,pose_twist)
+	var right := turn * Vector3(0.30,1.41,0)
+	var left := turn * Vector3(-0.30,1.41,0)
+	shoulder_right.position = right
+	shoulder_left.position = left
+	shoulder_right.rotation.y = pose_twist
+	shoulder_left.rotation.y = pose_twist
+	# Both hands follow the hilt; the upper body and blade visibly lead the strike.
+	var right_hand := weapon.position + weapon.basis * Vector3(0,0.08,-0.07)
+	var left_hand := weapon.position + weapon.basis * Vector3(0,-0.06,-0.07)
+	_pose_arm(right_arm,right,right_hand)
+	_pose_arm(left_arm,left,left_hand)
+	phase_marker.text = phase
+	phase_marker.modulate = phase_color
+	phase_marker.visible = not phase.is_empty()
 	var shade := Color("#6787aa") if team_id == 0 else Color("#b34b35")
 	if invulnerable_left > 0.0:
 		shade = shade.lightened(0.55)
